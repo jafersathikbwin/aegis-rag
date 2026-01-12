@@ -29,6 +29,7 @@ _GENESIS_HASH = "0" * 64
 _LOCK = threading.RLock()
 _STATE: dict[Path, dict[str, Any]] = {}
 _KEY_CACHE: dict[Path, bytes] = {}
+_VERIFY_CACHE: dict[Path, tuple[tuple[int, int, int], bool]] = {}
 
 
 def _canonical_payload(record: dict[str, Any]) -> str:
@@ -150,6 +151,85 @@ def audit_log(event_type: str, detail: str, **extra: Any) -> dict[str, Any]:
         }
         _head_path(log_path).write_text(json.dumps(head), encoding="utf-8")
     return record
+
+
+def _verify_uncached(log_path: Path) -> bool:
+    key = _load_key(log_path, create=False)
+    if key is None:
+        return False  # log exists but the key is gone: cannot vouch for it
+    expected_prev, count = _GENESIS_HASH, 0
+    with log_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                return False
+            prev, stored = record.get("prev_hash"), record.get("current_hash")
+            if not prev or not stored or prev != expected_prev:
+                return False
+            if not hmac.compare_digest(_mac(key, _canonical_payload(record)), str(stored)):
+                return False
+            expected_prev = stored
+            count += 1
+
+    head_path = _head_path(log_path)
+    if not head_path.exists():
+        return count == 0
+    try:
+        head = json.loads(head_path.read_text(encoding="utf-8"))
+        want = _mac(key, f"{head.get('count')}:{head.get('last_hash')}")
+        if not hmac.compare_digest(want, str(head.get("mac", ""))):
+            return False
+        return head.get("count") == count and head.get("last_hash") == expected_prev
+    except (OSError, ValueError):
+        return False
+
+
+def verify_ledger(path: Path | None = None) -> bool:
+    """
+    Verify the HMAC chain, detect edits and tail truncation.
+
+    Results are cached until the log or head file changes, so polling is cheap.
+    """
+    log_path = path or AUDIT_LOG_PATH
+    with _LOCK:
+        if not log_path.exists():
+            return True
+        head = _head_path(log_path)
+        st = log_path.stat()
+        stamp = (st.st_size, st.st_mtime_ns, head.stat().st_mtime_ns if head.exists() else 0)
+        cached = _VERIFY_CACHE.get(log_path)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        result = _verify_uncached(log_path)
+        _VERIFY_CACHE[log_path] = (stamp, result)
+        return result
+
+
+def read_audit_events(limit: int | None = None) -> list[dict[str, Any]]:
+    """Read audit events from the log file (oldest first)."""
+    if not AUDIT_LOG_PATH.exists():
+        return []
+    events: list[dict[str, Any]] = []
+    with _LOCK, AUDIT_LOG_PATH.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return events[-limit:] if limit is not None else events
+
+
+def audit_metrics() -> dict[str, int]:
+    """PII / network-block / injection-block totals (incrementally cached)."""
+    with _LOCK:
+        return dict(_state(AUDIT_LOG_PATH)["metrics"])
 
 
 # ---------------------------------------------------------------------------
