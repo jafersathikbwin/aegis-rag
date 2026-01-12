@@ -29,5 +29,10 @@ class Settings(BaseSettings):
     QA_MODEL: str = "deepset/roberta-base-squad2"
     WHISPER_MODEL: str = "base"
 
+    # Paths / tools
+    AUDIT_LOG: str = ""  # empty = <project>/.aegis_audit.log
+
+    # Security
+    AEGIS_AUDIT_KEY: str = ""  # HMAC key for the audit ledger; empty = key file next to the log
 
 settings = Settings()
