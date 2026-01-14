@@ -10,6 +10,21 @@ from typing import Callable
 from security import audit_log
 
 
+def _luhn_ok(candidate: str) -> bool:
+    """Card numbers must be 13-19 digits and pass the Luhn checksum."""
+    digits = [int(c) for c in re.sub(r"\D", "", candidate)]
+    if not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
 # (entity, regex, token, optional validator). Earlier entries win overlaps.
 _PII_PATTERNS: list[tuple[str, re.Pattern[str], str, Callable[[str], bool] | None]] = [
     (
@@ -25,9 +40,42 @@ _PII_PATTERNS: list[tuple[str, re.Pattern[str], str, Callable[[str], bool] | Non
         None,
     ),
     (
+        "CREDIT_CARD",
+        re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)"),
+        "[CREDIT_CARD_REDACTED]",
+        _luhn_ok,
+    ),
+    (
+        "AADHAAR",
+        re.compile(r"(?<!\d)[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?!\d)"),
+        "[AADHAAR_REDACTED]",
+        None,
+    ),
+    (
+        "PAN",
+        re.compile(r"(?<![A-Za-z0-9])[A-Z]{5}\d{4}[A-Z](?![A-Za-z0-9])"),
+        "[PAN_REDACTED]",
+        None,
+    ),
+    (
+        "PHONE",
+        re.compile(r"(?<!\d)(?:\+91[-.\s]?)?[6-9]\d{9}(?!\d)"),
+        "[PHONE_REDACTED]",
+        None,
+    ),
+    (
         "PHONE",
         re.compile(r"(?<!\d)(?:\+1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)"),
         "[PHONE_REDACTED]",
+        None,
+    ),
+    (
+        "IPV4",
+        re.compile(
+            r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}"
+            r"(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?!\d)"
+        ),
+        "[IPV4_REDACTED]",
         None,
     ),
 ]
@@ -76,7 +124,7 @@ def find_pii_spans(text: str) -> list[PIISpan]:
 
 
 def redact_pii(text: str, *, log: bool = True) -> RedactionResult:
-    """Detect and mask supported PII entity types."""
+    """Detect and mask the seven supported PII entity types."""
     if not text:
         return RedactionResult(text="", count=0, entities={})
 
