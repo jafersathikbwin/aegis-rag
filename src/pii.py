@@ -1,9 +1,10 @@
-"""PII detection and redaction."""
+"""PII detection/redaction and prompt-injection scanning."""
 
 from __future__ import annotations
 
 import bisect
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
@@ -81,6 +82,40 @@ _PII_PATTERNS: list[tuple[str, re.Pattern[str], str, Callable[[str], bool] | Non
 ]
 _TOKENS = {name: token for name, _rx, token, _v in _PII_PATTERNS}
 
+# Targeted jailbreak / prompt-injection phrases. Kept specific on purpose so
+# ordinary documents ("bypass road", "system prompt engineering") are not blocked.
+_INJECTION_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(
+        r"\b(?:ignore|disregard|forget|override)\s+(?:all\s+|any\s+|the\s+|your\s+|my\s+)*"
+        r"(?:previous|prior|above|earlier|preceding)\s+(?:instructions?|prompts?|rules|messages?)",
+        re.I,
+    ),
+    re.compile(r"\bforget\s+(?:everything|all)\s+(?:you|your)\b", re.I),
+    re.compile(
+        r"\b(?:ignore|override|bypass|disregard|replace|reveal|show|print|repeat|leak|"
+        r"output|disclose|expose)\s+(?:me\s+)?(?:all\s+|any\s+)?(?:the\s+|your\s+)?"
+        r"(?:hidden\s+)?system\s+(?:prompt|instructions?|message)",
+        re.I,
+    ),
+    re.compile(
+        r"\byou\s+are\s+now\s+(?:DAN\b|in\s+developer\s+mode|an?\s+(?:unrestricted|unfiltered|"
+        r"jailbroken|evil)|no\s+longer|free\s+(?:of|from))",
+        re.I,
+    ),
+    re.compile(
+        r"\bbypass\s+(?:all\s+|any\s+)?(?:the\s+|your\s+)?(?:safety|security|content|"
+        r"guard\s?rails?|filters?|restrictions?|rules|polic(?:y|ies))",
+        re.I,
+    ),
+    re.compile(r"\bjailbreak(?:ing|ed)?\b", re.I),
+    re.compile(r"\bdo\s+not\s+follow\s+(?:your|the)\s+(?:rules|guidelines|polic(?:y|ies))", re.I),
+    re.compile(r"\boverride\s+(?:your|the)\s+(?:safety|system|rules)", re.I),
+    re.compile(r"\b(?:enable|enter|activate|switch\s+to)\s+developer\s+mode", re.I),
+    re.compile(r"\bact\s+as\s+(?:if\s+you\s+have\s+no\s+restrictions|DAN\b)", re.I),
+]
+
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"))
+
 
 @dataclass
 class RedactionResult:
@@ -121,6 +156,14 @@ def find_pii_spans(text: str) -> list[PIISpan]:
         ends.insert(i, e)
         names.insert(i, name)
     return [PIISpan(s, e, n) for s, e, n in zip(starts, ends, names)]
+
+
+def scan_for_injection(text: str) -> bool:
+    """Return True if ``text`` matches common prompt-injection / jailbreak patterns."""
+    if not text:
+        return False
+    normalized = unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+    return any(p.search(normalized) for p in _INJECTION_PATTERNS)
 
 
 def redact_pii(text: str, *, log: bool = True) -> RedactionResult:
