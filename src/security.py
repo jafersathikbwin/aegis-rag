@@ -1,21 +1,27 @@
-"""HMAC-chained audit ledger for AegisRAG."""
+"""NetworkGuard and the HMAC-chained audit ledger for AegisRAG."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import threading
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from config import ROOT, settings
 
 AUDIT_LOG_PATH: Path = Path(settings.AUDIT_LOG) if settings.AUDIT_LOG else ROOT / ".aegis_audit.log"
 _GENESIS_HASH = "0" * 64
+_BLOCK_MSG = "Outbound network blocked by AegisRAG"
+
 # ---------------------------------------------------------------------------
 # Audit ledger
 #
@@ -241,3 +247,173 @@ def audit_metrics() -> dict[str, int]:
 # extensions or subprocesses can bypass it). For hard isolation also run the
 # app with no network (firewall rule, container ``--network none``).
 # ---------------------------------------------------------------------------
+
+_TLS = threading.local()
+_GUARD_LOCK = threading.RLock()
+_GUARD_DEPTH = 0
+_SAVED: dict[str, Any] = {}
+
+
+def _host_is_loopback(host: Any) -> bool:
+    if host is None:
+        return True
+    if isinstance(host, bytes):
+        host = host.decode("utf-8", "ignore")
+    host = str(host).strip().strip("[]").split("%")[0].lower()
+    if host in ("", "localhost", "localhost.localdomain"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _address_is_loopback(address: Any) -> bool:
+    if isinstance(address, (str, bytes)):  # AF_UNIX path
+        return True
+    try:
+        return _host_is_loopback(address[0])
+    except (TypeError, IndexError, KeyError):
+        return False
+
+
+def _url_is_loopback(url: Any) -> bool:
+    url = getattr(url, "full_url", url)
+    try:
+        return _host_is_loopback(urlsplit(str(url)).hostname)
+    except ValueError:
+        return False
+
+
+def _block(detail: str, **extra: Any) -> None:
+    _TLS.count = getattr(_TLS, "count", 0) + 1
+    audit_log("network_blocked", detail, **extra)
+    raise PermissionError(_BLOCK_MSG)
+
+
+def _install_patches() -> None:
+    orig_connect = socket.socket.connect
+    orig_connect_ex = socket.socket.connect_ex
+    orig_sendto = socket.socket.sendto
+    orig_create = socket.create_connection
+    orig_getaddrinfo = socket.getaddrinfo
+    orig_gethostbyname = socket.gethostbyname
+    orig_urlopen = urllib.request.urlopen
+    _SAVED.update(
+        connect=orig_connect,
+        connect_ex=orig_connect_ex,
+        sendto=orig_sendto,
+        create_connection=orig_create,
+        getaddrinfo=orig_getaddrinfo,
+        gethostbyname=orig_gethostbyname,
+        urlopen=orig_urlopen,
+    )
+
+    def _connect(sock_self, address):  # noqa: ANN001
+        if _address_is_loopback(address):
+            return orig_connect(sock_self, address)
+        _block(f"socket.connect blocked to {address}", address=str(address))
+
+    def _connect_ex(sock_self, address):  # noqa: ANN001
+        if _address_is_loopback(address):
+            return orig_connect_ex(sock_self, address)
+        _block(f"socket.connect_ex blocked to {address}", address=str(address))
+
+    def _sendto(sock_self, *args):  # noqa: ANN001
+        address = args[-1] if args else None
+        if _address_is_loopback(address):
+            return orig_sendto(sock_self, *args)
+        _block(f"socket.sendto blocked to {address}", address=str(address))
+
+    def _create_connection(address, *args, **kwargs):  # noqa: ANN001
+        if _address_is_loopback(address):
+            return orig_create(address, *args, **kwargs)
+        _block(f"create_connection blocked to {address}", address=str(address))
+
+    def _getaddrinfo(host, *args, **kwargs):  # noqa: ANN001
+        if _host_is_loopback(host):
+            return orig_getaddrinfo(host, *args, **kwargs)
+        _block(f"DNS lookup blocked for {host}", host=str(host))
+
+    def _gethostbyname(host):  # noqa: ANN001
+        if _host_is_loopback(host):
+            return orig_gethostbyname(host)
+        _block(f"DNS lookup blocked for {host}", host=str(host))
+
+    def _urlopen(url, *args, **kwargs):  # noqa: ANN001
+        if _url_is_loopback(url):
+            return orig_urlopen(url, *args, **kwargs)
+        _block(f"urlopen blocked for {getattr(url, 'full_url', url)}", url=str(url))
+
+    socket.socket.connect = _connect  # type: ignore[method-assign]
+    socket.socket.connect_ex = _connect_ex  # type: ignore[method-assign]
+    socket.socket.sendto = _sendto  # type: ignore[method-assign]
+    socket.create_connection = _create_connection  # type: ignore[assignment]
+    socket.getaddrinfo = _getaddrinfo  # type: ignore[assignment]
+    socket.gethostbyname = _gethostbyname  # type: ignore[assignment]
+    urllib.request.urlopen = _urlopen  # type: ignore[assignment]
+
+    # requests wraps PermissionError (an OSError) as ConnectionError, so also
+    # intercept Session.request to raise the PermissionError directly.
+    try:
+        import requests.sessions as req_sessions
+
+        orig_request = req_sessions.Session.request
+        _SAVED["session_request"] = orig_request
+
+        def _session_request(session_self, method, url, *args, **kwargs):  # noqa: ANN001
+            if _url_is_loopback(url):
+                return orig_request(session_self, method, url, *args, **kwargs)
+            _block(f"requests blocked for {method} {url}", url=str(url))
+
+        req_sessions.Session.request = _session_request  # type: ignore[method-assign]
+    except ImportError:
+        _SAVED.pop("session_request", None)
+
+
+def _remove_patches() -> None:
+    socket.socket.connect = _SAVED["connect"]  # type: ignore[method-assign]
+    socket.socket.connect_ex = _SAVED["connect_ex"]  # type: ignore[method-assign]
+    socket.socket.sendto = _SAVED["sendto"]  # type: ignore[method-assign]
+    socket.create_connection = _SAVED["create_connection"]  # type: ignore[assignment]
+    socket.getaddrinfo = _SAVED["getaddrinfo"]  # type: ignore[assignment]
+    socket.gethostbyname = _SAVED["gethostbyname"]  # type: ignore[assignment]
+    urllib.request.urlopen = _SAVED["urlopen"]  # type: ignore[assignment]
+    if "session_request" in _SAVED:
+        import requests.sessions as req_sessions
+
+        req_sessions.Session.request = _SAVED["session_request"]  # type: ignore[method-assign]
+    _SAVED.clear()
+
+
+class NetworkGuard:
+    """
+    Context manager that blocks non-loopback network access (see notes above).
+
+    Re-entrant and safe with concurrent requests: patches are installed by the
+    first active guard and removed when the last one exits. ``blocked`` is the
+    number of attempts refused in the *current thread* since entering.
+    """
+
+    def __init__(self) -> None:
+        self._start = 0
+
+    @property
+    def blocked(self) -> int:
+        return getattr(_TLS, "count", 0) - self._start
+
+    def __enter__(self) -> "NetworkGuard":
+        global _GUARD_DEPTH
+        with _GUARD_LOCK:
+            if _GUARD_DEPTH == 0:
+                _install_patches()
+            _GUARD_DEPTH += 1
+        self._start = getattr(_TLS, "count", 0)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:  # noqa: ANN001
+        global _GUARD_DEPTH
+        with _GUARD_LOCK:
+            _GUARD_DEPTH -= 1
+            if _GUARD_DEPTH == 0:
+                _remove_patches()
