@@ -1,0 +1,3 @@
+# Optional: native FAISS (faster search on large indexes). Without it AegisRAG
+# automatically uses its built-in NumPy index (src/faiss_compat.py).
+faiss-cpu>=1.7.4
