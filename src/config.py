@@ -30,9 +30,14 @@ class Settings(BaseSettings):
     WHISPER_MODEL: str = "base"
 
     # Paths / tools
+    DATA_DIR: str = ""  # empty = <project>/data
     AUDIT_LOG: str = ""  # empty = <project>/.aegis_audit.log
 
     # Security
     AEGIS_AUDIT_KEY: str = ""  # HMAC key for the audit ledger; empty = key file next to the log
+
+    @property
+    def data_dir(self) -> Path:
+        return Path(self.DATA_DIR) if self.DATA_DIR else ROOT / "data"
 
 settings = Settings()
