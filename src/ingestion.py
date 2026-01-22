@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -13,11 +14,43 @@ from security import audit_log
 SUPPORTED_EXTENSIONS = {
     ".txt",
     ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
 }
 
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
 
+_WINDOWS_TESSERACT = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 ProgressCallback = Callable[[float, str], None]
+
+_TESSERACT_CONFIGURED = False
+
+
+def resolve_tesseract_cmd(explicit: str | Path | None = None) -> str | None:
+    """Find Tesseract: explicit arg, TESSERACT_CMD setting, PATH, then the Windows default."""
+    for candidate in (explicit, settings.TESSERACT_CMD or None):
+        if candidate and Path(candidate).exists():
+            return str(candidate)
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    if _WINDOWS_TESSERACT.exists():
+        return str(_WINDOWS_TESSERACT)
+    return None
+
+
+def configure_tesseract(tesseract_cmd: str | Path | None = None) -> str | None:
+    """Point pytesseract at the local Tesseract binary. Returns the path used (or None)."""
+    global _TESSERACT_CONFIGURED
+    import pytesseract
+
+    cmd = resolve_tesseract_cmd(tesseract_cmd)
+    if cmd:
+        pytesseract.pytesseract.tesseract_cmd = cmd
+    _TESSERACT_CONFIGURED = True
+    return cmd
 
 
 def _noop_progress(frac: float, msg: str) -> None:
@@ -50,6 +83,33 @@ def load_pdf_file(path: str | Path) -> str:
     return "\n".join(parts)
 
 
+def _ocr_image(image) -> str:
+    import pytesseract
+
+    if not _TESSERACT_CONFIGURED:
+        configure_tesseract()
+    try:
+        return (pytesseract.image_to_string(image) or "").strip()
+    except pytesseract.TesseractNotFoundError as exc:
+        raise RuntimeError(
+            "Tesseract OCR is not installed or not on PATH. Install it or set TESSERACT_CMD."
+        ) from exc
+
+
+def load_image_file(
+    path: str | Path,
+    progress: ProgressCallback | None = None,
+) -> str:
+    from PIL import Image
+
+    prog = progress or _noop_progress
+    prog(0.2, "Running OCR on image (Tesseract)…")
+    with Image.open(path) as img:
+        text = _ocr_image(img.convert("RGB"))
+    prog(0.9, "OCR complete")
+    return text
+
+
 def load_document(
     path: str | Path,
     progress: ProgressCallback | None = None,
@@ -65,6 +125,8 @@ def load_document(
         return load_text_file(p)
     if suffix == ".pdf":
         return load_pdf_file(p)
+    if suffix in IMAGE_EXTENSIONS:
+        return load_image_file(p, progress=progress)
     raise ValueError(f"Unsupported file type: {suffix}")
 
 

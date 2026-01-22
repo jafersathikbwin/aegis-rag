@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     WHISPER_MODEL: str = "base"
 
     # Paths / tools
+    TESSERACT_CMD: str = ""  # empty = auto-detect (PATH, then the Windows default)
     DATA_DIR: str = ""  # empty = <project>/data
     AUDIT_LOG: str = ""  # empty = <project>/.aegis_audit.log
 
