@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -17,14 +18,20 @@ SUPPORTED_EXTENSIONS = {
     ".png",
     ".jpg",
     ".jpeg",
+    ".mp4",
+    ".avi",
 }
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+VIDEO_EXTENSIONS = {".mp4", ".avi"}
 MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
 
 _WINDOWS_TESSERACT = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+MAX_VIDEO_OCR_SAMPLES = 120  # cap frame-OCR work on long videos
+
 ProgressCallback = Callable[[float, str], None]
 
+_WHISPER_MODEL = None
 _TESSERACT_CONFIGURED = False
 
 
@@ -51,6 +58,22 @@ def configure_tesseract(tesseract_cmd: str | Path | None = None) -> str | None:
         pytesseract.pytesseract.tesseract_cmd = cmd
     _TESSERACT_CONFIGURED = True
     return cmd
+
+
+def get_whisper_model():
+    """Lazy-load faster-whisper (CPU, int8). Call before NetworkGuard."""
+    global _WHISPER_MODEL
+    if _WHISPER_MODEL is None:
+        from faster_whisper import WhisperModel
+
+        _WHISPER_MODEL = WhisperModel(settings.WHISPER_MODEL, device="cpu", compute_type="int8")
+    return _WHISPER_MODEL
+
+
+def warm_multimodal_models() -> None:
+    """Configure Tesseract + load Whisper before outbound network is blocked."""
+    configure_tesseract()
+    get_whisper_model()
 
 
 def _noop_progress(frac: float, msg: str) -> None:
@@ -110,6 +133,108 @@ def load_image_file(
     return text
 
 
+def _extract_video_audio(path: Path, wav_path: Path) -> bool:
+    try:
+        from moviepy import VideoFileClip
+    except ImportError:
+        try:
+            from moviepy.editor import VideoFileClip  # type: ignore
+        except ImportError:
+            return False
+
+    clip = None
+    try:
+        clip = VideoFileClip(str(path))
+        if clip.audio is None:
+            return False
+        clip.audio.write_audiofile(
+            str(wav_path),
+            fps=16000,
+            nbytes=2,
+            codec="pcm_s16le",
+            logger=None,
+        )
+        return wav_path.exists() and wav_path.stat().st_size > 0
+    except Exception:
+        return False
+    finally:
+        if clip is not None:
+            try:
+                clip.close()
+            except Exception:
+                pass
+
+
+def load_video_file(
+    path: str | Path,
+    progress: ProgressCallback | None = None,
+    frame_interval_sec: float = 5.0,
+) -> str:
+    import cv2
+    from PIL import Image
+
+    prog = progress or _noop_progress
+    p = Path(path)
+    sections: list[str] = []
+
+    prog(0.05, "Opening video for frame OCR…")
+    if not _TESSERACT_CONFIGURED:
+        configure_tesseract()
+
+    cap = cv2.VideoCapture(str(p))
+    if not cap.isOpened():
+        raise ValueError(f"Could not open video: {p.name}")
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) or 25.0
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    duration = frame_count / fps if fps > 0 else 0.0
+    interval_frames = max(1, int(fps * frame_interval_sec))
+    if frame_count:
+        interval_frames = max(interval_frames, frame_count // MAX_VIDEO_OCR_SAMPLES)
+
+    ocr_parts: list[str] = []
+    idx = 0
+    sampled = 0
+    est_samples = max(1, frame_count // interval_frames if frame_count else 1)
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        if idx % interval_frames == 0:
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            block = _ocr_image(Image.fromarray(rgb)).strip()
+            if block:
+                ts = idx / fps
+                ocr_parts.append(f"[frame @ {ts:.1f}s] {block}")
+            sampled += 1
+            frac = 0.05 + 0.45 * min(1.0, sampled / est_samples)
+            prog(frac, f"OCR frame {sampled}/{est_samples}…")
+        idx += 1
+
+    cap.release()
+    if ocr_parts:
+        sections.append("### Video Frame OCR\n" + "\n".join(ocr_parts))
+
+    prog(0.55, "Extracting audio for Whisper…")
+    with tempfile.TemporaryDirectory() as tmp:
+        wav_path = Path(tmp) / "audio.wav"
+        if _extract_video_audio(p, wav_path):
+            prog(0.65, "Transcribing audio with faster-whisper (CPU, base/int8)…")
+            model = get_whisper_model()
+            segments, _info = model.transcribe(str(wav_path))
+            transcript = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+            if transcript:
+                sections.append("### Video Audio Transcript\n" + transcript)
+            prog(0.95, "Transcription complete")
+        else:
+            prog(0.9, "No audio track found — OCR only")
+
+    if not sections:
+        return ""
+    return "\n\n".join(sections)
+
+
 def load_document(
     path: str | Path,
     progress: ProgressCallback | None = None,
@@ -127,6 +252,8 @@ def load_document(
         return load_pdf_file(p)
     if suffix in IMAGE_EXTENSIONS:
         return load_image_file(p, progress=progress)
+    if suffix in VIDEO_EXTENSIONS:
+        return load_video_file(p, progress=progress)
     raise ValueError(f"Unsupported file type: {suffix}")
 
 
