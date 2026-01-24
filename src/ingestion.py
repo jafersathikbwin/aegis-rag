@@ -1,4 +1,4 @@
-"""Document ingestion: load, chunk and redact."""
+"""Multimodal document ingestion: load, scan, PII-boundary chunk, redact."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from config import settings
-from pii import find_pii_spans, redact_pii
+from pii import find_pii_spans, redact_pii, scan_for_injection
 from security import audit_log
 
 SUPPORTED_EXTENSIONS = {
@@ -33,6 +33,10 @@ ProgressCallback = Callable[[float, str], None]
 
 _WHISPER_MODEL = None
 _TESSERACT_CONFIGURED = False
+
+
+class InjectionBlockedError(ValueError):
+    """Raised when OCR/transcript content matches a prompt-injection pattern."""
 
 
 def resolve_tesseract_cmd(explicit: str | Path | None = None) -> str | None:
@@ -315,6 +319,21 @@ def chunk_text(text: str, chunk_size: int | None = None) -> list[str]:
     return chunks
 
 
+def _guard_media_text(text: str, source: str, media: str) -> None:
+    """Scan extracted text for prompt injection; raise + ledger on hit."""
+    if scan_for_injection(text):
+        audit_log(
+            "malicious_injection_blocked",
+            f"Blocked prompt injection in {media} extract from {source}",
+            source=source,
+            media=media,
+        )
+        raise InjectionBlockedError(
+            f"Possible prompt injection detected in {media} content from '{source}'. "
+            "Ingestion rejected."
+        )
+
+
 def _chunk_and_redact_counted(
     raw: str, chunk_size: int | None = None
 ) -> tuple[list[str], int, dict[str, int]]:
@@ -338,6 +357,14 @@ def _chunk_and_redact(raw: str, chunk_size: int | None = None) -> list[str]:
     return _chunk_and_redact_counted(raw, chunk_size)[0]
 
 
+def _media_label(suffix: str) -> str:
+    if suffix in IMAGE_EXTENSIONS:
+        return "image"
+    if suffix in VIDEO_EXTENSIONS:
+        return "video"
+    return "pdf" if suffix == ".pdf" else "text"
+
+
 def ingest_document(
     path: str | Path,
     chunk_size: int | None = None,
@@ -346,7 +373,8 @@ def ingest_document(
     source_name: str | None = None,
 ) -> list[dict]:
     """
-    Load a document, PII-boundary-chunk, redact, and return chunk records. ``source_name`` overrides the recorded file name
+    Load a document, scan its text for injection, PII-boundary-chunk, redact,
+    and return chunk records. ``source_name`` overrides the recorded file name
     (useful when the file on disk is a temporary copy).
     """
     prog = progress or _noop_progress
@@ -358,6 +386,9 @@ def ingest_document(
     suffix = p.suffix.lower()
     prog(0.02, f"Loading {source}…")
     raw = load_document(p, progress=prog)
+
+    prog(0.93, "Scanning for prompt injection…")
+    _guard_media_text(raw, source, _media_label(suffix))
 
     prog(0.96, "PII-boundary chunking + redaction…")
     chunks, pii_count, entities = _chunk_and_redact_counted(raw, chunk_size=chunk_size)
