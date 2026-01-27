@@ -1,4 +1,4 @@
-"""Retrieval + extractive QA."""
+"""Retrieval + extractive QA, and the evaluation helper."""
 
 from __future__ import annotations
 
@@ -168,4 +168,63 @@ def answer_question(
         "confident": confident,
         "sources": sources,
         "context": "\n\n".join(h["text"] for h in hits),
+    }
+
+
+def _normalize_keywords(raw: Any) -> list[str]:
+    """Accept a list or comma-separated string of keywords."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [k.strip() for k in raw.split(",") if k.strip()]
+    return [str(k).strip() for k in raw if str(k).strip()]
+
+
+def run_dynamic_evaluation(
+    test_cases: list[dict[str, Any]],
+    vector_store: VectorStore,
+    qa_pipeline: Callable,
+) -> dict[str, Any]:
+    """
+    Run user-supplied evaluation cases against an existing index.
+
+    Each case: ``{"question": "...", "expected_keywords": ["..."] | "a, b"}``.
+    A case passes when at least one expected keyword appears in the QA answer.
+    """
+    if not test_cases:
+        return {"results": [], "passed": 0, "total": 0, "accuracy": 0.0, "error": "No test cases provided."}
+
+    results: list[dict[str, Any]] = []
+    passed = 0
+    for case in test_cases:
+        question = (case.get("question") or "").strip()
+        keywords = _normalize_keywords(case.get("expected_keywords"))
+        if not question:
+            continue
+
+        out = answer_question(question, vector_store=vector_store, qa_pipeline=qa_pipeline)
+        answer = out.get("answer") or ""
+        answer_l = answer.lower()
+        matched = [kw for kw in keywords if kw.lower() in answer_l]
+        ok = len(matched) > 0 if keywords else False
+        if ok:
+            passed += 1
+        results.append(
+            {
+                "question": question,
+                "answer": answer,
+                "score": out.get("score", 0.0),
+                "expected_keywords": keywords,
+                "matched_keywords": matched,
+                "passed": ok,
+                "sources": out.get("sources") or [],
+            }
+        )
+
+    total = len(results)
+    return {
+        "results": results,
+        "passed": passed,
+        "total": total,
+        "accuracy": (passed / total) if total else 0.0,
     }
