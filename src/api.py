@@ -1,4 +1,4 @@
-"""AegisRAG FastAPI server - chat and ingest."""
+"""AegisRAG FastAPI server - chat, ingest, documents, metrics."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from ingestion import (
     ingest_document,
     warm_multimodal_models,
 )
-from security import NetworkGuard, audit_log
+from security import NetworkGuard, audit_log, audit_metrics, verify_ledger
 from vector_store import get_embed_model, store
 
 _ingest_lock = threading.Lock()  # one ingestion at a time (CPU/RAM heavy)
@@ -169,3 +169,37 @@ def ingest(file: UploadFile = File(...)):
         "index_size": len(store.documents),
         "message": f"Ingested {filename} - {n} chunk(s)",
     }
+
+
+@app.get("/documents")
+def documents():
+    return {"documents": store.list_sources()}
+
+
+@app.delete("/documents/{name}")
+def delete_document(name: str):
+    removed = store.remove_source(name)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Document not found")
+    audit_log("document_removed", f"Removed {name}", source=name, chunks=removed)
+    return {"ok": True, "removed_chunks": removed, "indexed_chunks": len(store.documents)}
+
+
+@app.get("/metrics")
+def metrics():
+    m = audit_metrics()
+    return {
+        "total_pii_redacted": m.get("total_pii_redacted", 0),
+        "total_network_blocks": m.get("total_network_blocks", 0),
+        "total_injection_blocks": m.get("total_injection_blocks", 0),
+        "indexed_chunks": len(store.documents),
+        "indexed_documents": len(store.list_sources()),
+        "ledger_valid": verify_ledger(),
+    }
+
+
+@app.post("/clear")
+def clear_db():
+    store.clear()
+    audit_log("clear_database", "Knowledge base cleared")
+    return {"ok": True, "indexed_chunks": 0}
