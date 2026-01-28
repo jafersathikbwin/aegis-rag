@@ -1,0 +1,171 @@
+"""AegisRAG FastAPI server - chat and ingest."""
+
+from __future__ import annotations
+
+import re
+import sys
+import tempfile
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+# Ensure `src/` is importable the same way as the other modules
+_SRC = Path(__file__).resolve().parent
+_ROOT = _SRC.parent
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from evaluation import answer_question, get_qa_pipeline
+from ingestion import (
+    MAX_FILE_BYTES,
+    SUPPORTED_EXTENSIONS,
+    InjectionBlockedError,
+    configure_tesseract,
+    ingest_document,
+    warm_multimodal_models,
+)
+from security import NetworkGuard, audit_log
+from vector_store import get_embed_model, store
+
+_ingest_lock = threading.Lock()  # one ingestion at a time (CPU/RAM heavy)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Warm local models (the only step that may touch the network) and load the saved index."""
+    cmd = configure_tesseract()
+    print(f"AegisRAG: Tesseract -> {cmd or 'NOT FOUND (image/video OCR disabled)'}", flush=True)
+    print("AegisRAG: warming embedding model...", flush=True)
+    get_embed_model()
+    print("AegisRAG: warming QA pipeline...", flush=True)
+    get_qa_pipeline()
+    print("AegisRAG: warming faster-whisper (CPU/int8)...", flush=True)
+    try:
+        warm_multimodal_models()
+    except Exception as exc:  # noqa: BLE001 - text/PDF still work without audio models
+        print(f"AegisRAG: WARNING - multimodal warm-up failed: {exc}", flush=True)
+    loaded = store.load()
+    print(f"AegisRAG: restored {loaded} chunk(s) from disk", flush=True)
+    print("AegisRAG: ready", flush=True)
+    yield
+
+
+app = FastAPI(title="AegisRAG", version="2.1.0", lifespan=lifespan)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+
+
+class SourceInfo(BaseModel):
+    source: str
+    chunk_id: int | None = None
+    score: float | None = None
+    answer_score: float | None = None
+    excerpt: str = ""
+    used: bool = False
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    confident: bool
+    confidence: float
+    sources: list[SourceInfo]
+    pii_redacted: int
+    network_guard_active: bool
+    network_attempts_blocked: int
+
+
+def _safe_filename(name: str | None) -> str:
+    """Strip any directory part (both separators) and control characters."""
+    base = re.split(r"[\\/]", name or "")[-1]
+    return re.sub(r"[\x00-\x1f]", "", base).strip()
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(body: ChatRequest):
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Empty message")
+
+    if not store.documents:
+        return ChatResponse(
+            answer="I don't have any documents yet. Upload a file from the sidebar, then ask again.",
+            confident=False,
+            confidence=0.0,
+            sources=[],
+            pii_redacted=0,
+            network_guard_active=False,
+            network_attempts_blocked=0,
+        )
+
+    with NetworkGuard() as guard:
+        result = answer_question(message)
+    audit_log(
+        "chat_query",
+        "Processed secure chat query",
+        query_len=len(message),
+        confident=bool(result.get("confident")),
+    )
+
+    return ChatResponse(
+        answer=result.get("answer") or "",
+        confident=bool(result.get("confident")),
+        confidence=float(result.get("score") or 0.0),
+        sources=[SourceInfo(**s) for s in (result.get("sources") or [])],
+        pii_redacted=int(result.get("pii_redacted") or 0),
+        network_guard_active=True,
+        network_attempts_blocked=guard.blocked,
+    )
+
+
+@app.post("/ingest")
+def ingest(file: UploadFile = File(...)):
+    filename = _safe_filename(file.filename)
+    if not filename:
+        raise HTTPException(status_code=400, detail="No file uploaded")
+
+    suffix = Path(filename).suffix.lower()
+    if suffix not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported type '{suffix}'. Allowed: {', '.join(sorted(SUPPORTED_EXTENSIONS))}",
+        )
+
+    data = file.file.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="File is larger than the 50 MB limit")
+
+    # The raw upload only ever exists in a temp dir that is deleted when we are done,
+    # so unredacted content is never kept on disk.
+    with tempfile.TemporaryDirectory(prefix="aegis_") as tmp:
+        tmp_path = Path(tmp) / f"upload{suffix}"
+        tmp_path.write_bytes(data)
+        del data
+        try:
+            with _ingest_lock, NetworkGuard():
+                docs = ingest_document(tmp_path, source_name=filename)
+                if not docs:
+                    hint = " (scanned PDFs need OCR, which is not applied to PDFs)" if suffix == ".pdf" else ""
+                    raise HTTPException(status_code=422, detail=f"No extractable text in '{filename}'{hint}")
+                n = store.add_documents(docs)
+        except InjectionBlockedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=f"Ingestion failed: {exc}") from exc
+
+    audit_log("ingestion", f"Ingested {filename}", chunks=n, source=filename, media=suffix)
+    return {
+        "ok": True,
+        "filename": filename,
+        "chunks": n,
+        "index_size": len(store.documents),
+        "message": f"Ingested {filename} - {n} chunk(s)",
+    }
