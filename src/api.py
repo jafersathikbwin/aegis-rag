@@ -8,6 +8,7 @@ import tempfile
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Ensure `src/` is importable the same way as the other modules
 _SRC = Path(__file__).resolve().parent
@@ -15,9 +16,11 @@ _ROOT = _SRC.parent
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from config import settings
 from evaluation import answer_question, get_qa_pipeline
 from ingestion import (
     MAX_FILE_BYTES,
@@ -31,6 +34,11 @@ from security import NetworkGuard, audit_log, audit_metrics, verify_ledger
 from vector_store import get_embed_model, store
 
 _ingest_lock = threading.Lock()  # one ingestion at a time (CPU/RAM heavy)
+
+_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
 
 
 @asynccontextmanager
@@ -54,6 +62,35 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="AegisRAG", version="2.1.0", lifespan=lifespan)
+
+
+def _hostname(value: str) -> str:
+    try:
+        return (urlsplit(value if "//" in value else "//" + value).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+@app.middleware("http")
+async def local_only_guard(request: Request, call_next):
+    """
+    Reject DNS-rebinding (unexpected Host) and cross-site writes (unexpected Origin),
+    so a web page in your browser cannot drive or wipe this local server.
+    """
+    allowed = settings.allowed_hosts
+    if _hostname(request.headers.get("host", "")) not in allowed:
+        return JSONResponse({"detail": "Host not allowed"}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin is not None and _hostname(origin) not in allowed:
+            return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = _CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 class ChatRequest(BaseModel):

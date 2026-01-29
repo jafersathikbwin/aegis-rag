@@ -36,9 +36,15 @@ class Settings(BaseSettings):
 
     # Security
     AEGIS_AUDIT_KEY: str = ""  # HMAC key for the audit ledger; empty = key file next to the log
+    ALLOWED_HOSTS: str = "127.0.0.1,localhost,::1"  # accepted Host / Origin hostnames
 
     @property
     def data_dir(self) -> Path:
         return Path(self.DATA_DIR) if self.DATA_DIR else ROOT / "data"
+
+    @property
+    def allowed_hosts(self) -> set[str]:
+        return {h.strip().lower() for h in self.ALLOWED_HOSTS.split(",") if h.strip()}
+
 
 settings = Settings()
