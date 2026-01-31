@@ -1,4 +1,4 @@
-"""AegisRAG FastAPI server - chat, ingest, documents, metrics."""
+"""AegisRAG FastAPI server - chat, ingest, documents, metrics + static UI."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config import settings
@@ -33,6 +34,7 @@ from ingestion import (
 from security import NetworkGuard, audit_log, audit_metrics, verify_ledger
 from vector_store import get_embed_model, store
 
+_STATIC = _ROOT / "static"
 _ingest_lock = threading.Lock()  # one ingestion at a time (CPU/RAM heavy)
 
 _CSP = (
@@ -93,6 +95,10 @@ async def local_only_guard(request: Request, call_next):
     return response
 
 
+if _STATIC.exists():
+    app.mount("/static", StaticFiles(directory=str(_STATIC)), name="static")
+
+
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
 
@@ -120,6 +126,14 @@ def _safe_filename(name: str | None) -> str:
     """Strip any directory part (both separators) and control characters."""
     base = re.split(r"[\\/]", name or "")[-1]
     return re.sub(r"[\x00-\x1f]", "", base).strip()
+
+
+@app.get("/")
+def index():
+    index_path = _STATIC / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="static/index.html missing")
+    return FileResponse(index_path)
 
 
 @app.post("/chat", response_model=ChatResponse)
