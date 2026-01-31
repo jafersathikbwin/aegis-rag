@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AegisRAG</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <div class="app">
+    <aside id="sidebar" class="sidebar">
+      <div class="brand">
+        <div class="logo">A</div>
+        <div>
+          <div class="brand-name">AegisRAG</div>
+          <div class="brand-sub">Local · Private · Secure</div>
+        </div>
+      </div>
+
+      <div class="side-scroll">
+        <section>
+          <h2>Upload</h2>
+          <form id="ingest-form">
+            <input id="file-input" type="file" accept=".txt,.pdf,.png,.jpg,.jpeg,.mp4,.avi" />
+            <button id="ingest-btn" type="submit" class="btn primary">Ingest file</button>
+          </form>
+          <p id="ingest-status" class="status"></p>
+        </section>
+
+        <section>
+          <h2>Documents</h2>
+          <ul id="doc-list" class="doc-list"><li class="muted">None yet</li></ul>
+        </section>
+
+        <section class="card">
+          <div class="guard"><span class="dot"></span>Network guard + PII redaction</div>
+          <dl class="metrics">
+            <dt>PII redacted</dt><dd id="m-pii">—</dd>
+            <dt>Network blocks</dt><dd id="m-net">—</dd>
+            <dt>Injection blocks</dt><dd id="m-inj">—</dd>
+            <dt>Documents</dt><dd id="m-docs">—</dd>
+            <dt>Indexed chunks</dt><dd id="m-chunks">—</dd>
+            <dt>Ledger</dt><dd id="m-ledger">—</dd>
+          </dl>
+          <button id="refresh-metrics" class="btn">Refresh metrics</button>
+          <button id="clear-db" class="btn danger">Clear database</button>
+        </section>
+      </div>
+
+      <div class="side-foot">NetworkGuard · PII boundary chunking · HMAC ledger</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button id="menu-btn" class="icon-btn" aria-label="Toggle sidebar">☰</button>
+        <div>
+          <h1>AegisRAG</h1>
+          <p>Ask questions about your ingested documents</p>
+        </div>
+      </header>
+
+      <div id="chat-log" class="chat-log">
+        <div class="empty">Upload a document from the sidebar, then start chatting.</div>
+      </div>
+
+      <div class="composer-wrap">
+        <form id="chat-form" class="composer">
+          <textarea id="chat-input" rows="1" placeholder="Message AegisRAG…"></textarea>
+          <button type="submit" id="send-btn" aria-label="Send">↑</button>
+        </form>
+        <p class="hint">Answers are extracted from your documents, on this device. Weak matches are flagged as low confidence.</p>
+      </div>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
