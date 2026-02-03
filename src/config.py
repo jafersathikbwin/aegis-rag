@@ -19,6 +19,9 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # Server
+    AEGIS_PORT: int = Field(8000, ge=1, le=65535)
+
     # Retrieval
     CHUNK_SIZE: int = Field(500, ge=50, le=5000)
     TOP_K: int = Field(3, ge=1, le=20)

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-import os
+import sys
 import threading
 import time
 import urllib.request
 import webbrowser
+from pathlib import Path
 
 import uvicorn
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
+from config import settings  # noqa: E402
+
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("AEGIS_PORT", "8000"))
+PORT = settings.AEGIS_PORT
 URL = f"http://{HOST}:{PORT}"
 
 
