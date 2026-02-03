@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,10 +20,10 @@ class Settings(BaseSettings):
     )
 
     # Retrieval
-    CHUNK_SIZE: int = 500
-    TOP_K: int = 3
-    MIN_RETRIEVAL_SCORE: float = 0.10  # cosine similarity floor for a chunk to count
-    MIN_ANSWER_SCORE: float = 0.05  # extractive-QA confidence floor
+    CHUNK_SIZE: int = Field(500, ge=50, le=5000)
+    TOP_K: int = Field(3, ge=1, le=20)
+    MIN_RETRIEVAL_SCORE: float = Field(0.10, ge=-1.0, le=1.0)  # cosine similarity floor for a chunk to count
+    MIN_ANSWER_SCORE: float = Field(0.05, ge=0.0, le=1.0)  # extractive-QA confidence floor
 
     # Models
     EMBED_MODEL: str = "all-MiniLM-L6-v2"
