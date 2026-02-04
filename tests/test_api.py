@@ -32,6 +32,11 @@ def test_cross_origin_writes_are_rejected(client):
     assert client.post("/clear", headers={"Origin": BASE}).status_code == 200
 
 
+def test_other_local_port_cannot_write(client):
+    r = client.post("/clear", headers={"Origin": "http://127.0.0.1:3000"})
+    assert r.status_code == 403
+
+
 def test_security_headers_present(client):
     r = client.get("/metrics")
     assert r.status_code == 200

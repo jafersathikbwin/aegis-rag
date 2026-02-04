@@ -79,12 +79,13 @@ async def local_only_guard(request: Request, call_next):
     Reject DNS-rebinding (unexpected Host) and cross-site writes (unexpected Origin),
     so a web page in your browser cannot drive or wipe this local server.
     """
-    allowed = settings.allowed_hosts
-    if _hostname(request.headers.get("host", "")) not in allowed:
+    host = request.headers.get("host", "")
+    if _hostname(host) not in settings.allowed_hosts:
         return JSONResponse({"detail": "Host not allowed"}, status_code=403)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = request.headers.get("origin")
-        if origin is not None and _hostname(origin) not in allowed:
+        # Same host *and* port: another app on localhost must not drive this one.
+        if origin is not None and urlsplit(origin).netloc.lower() != host.lower():
             return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
 
     response = await call_next(request)
