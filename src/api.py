@@ -63,7 +63,15 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="AegisRAG", version="2.1.0", lifespan=lifespan)
+# The interactive API docs load assets from a CDN, so they are disabled.
+app = FastAPI(
+    title="AegisRAG",
+    version="2.1.0",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 
 def _hostname(value: str) -> str:
