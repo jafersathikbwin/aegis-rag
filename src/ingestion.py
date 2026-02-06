@@ -205,22 +205,23 @@ def load_video_file(
     sampled = 0
     est_samples = max(1, frame_count // interval_frames if frame_count else 1)
 
-    while True:
-        ret, frame = cap.read()
-        if not ret:
-            break
-        if idx % interval_frames == 0:
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            block = _ocr_image(Image.fromarray(rgb)).strip()
-            if block:
-                ts = idx / fps
-                ocr_parts.append(f"[frame @ {ts:.1f}s] {block}")
-            sampled += 1
-            frac = 0.05 + 0.45 * min(1.0, sampled / est_samples)
-            prog(frac, f"OCR frame {sampled}/{est_samples}…")
-        idx += 1
-
-    cap.release()
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            if idx % interval_frames == 0:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                block = _ocr_image(Image.fromarray(rgb)).strip()
+                if block:
+                    ts = idx / fps
+                    ocr_parts.append(f"[frame @ {ts:.1f}s] {block}")
+                sampled += 1
+                frac = 0.05 + 0.45 * min(1.0, sampled / est_samples)
+                prog(frac, f"OCR frame {sampled}/{est_samples}…")
+            idx += 1
+    finally:
+        cap.release()
     if ocr_parts:
         sections.append("### Video Frame OCR\n" + "\n".join(ocr_parts))
 
