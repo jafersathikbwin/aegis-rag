@@ -39,6 +39,10 @@ class InjectionBlockedError(ValueError):
     """Raised when OCR/transcript content matches a prompt-injection pattern."""
 
 
+class OCRUnavailableError(RuntimeError):
+    """Raised when the Tesseract binary cannot be found."""
+
+
 def resolve_tesseract_cmd(explicit: str | Path | None = None) -> str | None:
     """Find Tesseract: explicit arg, TESSERACT_CMD setting, PATH, then the Windows default."""
     for candidate in (explicit, settings.TESSERACT_CMD or None):
@@ -118,7 +122,7 @@ def _ocr_image(image) -> str:
     try:
         return (pytesseract.image_to_string(image) or "").strip()
     except pytesseract.TesseractNotFoundError as exc:
-        raise RuntimeError(
+        raise OCRUnavailableError(
             "Tesseract OCR is not installed or not on PATH. Install it or set TESSERACT_CMD."
         ) from exc
 

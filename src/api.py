@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import sys
 import tempfile
@@ -27,12 +28,15 @@ from ingestion import (
     MAX_FILE_BYTES,
     SUPPORTED_EXTENSIONS,
     InjectionBlockedError,
+    OCRUnavailableError,
     configure_tesseract,
     ingest_document,
     warm_multimodal_models,
 )
 from security import NetworkGuard, audit_log, audit_metrics, verify_ledger
 from vector_store import get_embed_model, store
+
+logger = logging.getLogger("aegisrag")
 
 _STATIC = _ROOT / "static"
 _ingest_lock = threading.Lock()  # one ingestion at a time (CPU/RAM heavy)
@@ -197,7 +201,7 @@ def ingest(file: UploadFile = File(...)):
 
     data = file.file.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
-        raise HTTPException(status_code=413, detail="File is larger than the 50 MB limit")
+        raise HTTPException(status_code=413, detail=f"File is larger than the {MAX_FILE_BYTES // (1024 * 1024)} MB limit")
 
     # The raw upload only ever exists in a temp dir that is deleted when we are done,
     # so unredacted content is never kept on disk.
@@ -218,8 +222,12 @@ def ingest(file: UploadFile = File(...)):
             raise
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except OCRUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"Ingestion failed: {exc}") from exc
+            # Library errors can expose local paths, so keep the details server-side.
+            logger.exception("Ingestion failed")
+            raise HTTPException(status_code=500, detail="Ingestion failed. See the server log.") from exc
 
     audit_log("ingestion", f"Ingested {filename}", chunks=n, source=filename, media=suffix)
     return {
