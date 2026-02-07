@@ -6,7 +6,6 @@ import bisect
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Callable
 
 from config import settings
 from pii import find_pii_spans, redact_pii, scan_for_injection
@@ -28,8 +27,6 @@ MAX_FILE_BYTES = 50 * 1024 * 1024  # 50 MB
 
 _WINDOWS_TESSERACT = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 MAX_VIDEO_OCR_SAMPLES = 120  # cap frame-OCR work on long videos
-
-ProgressCallback = Callable[[float, str], None]
 
 _WHISPER_MODEL = None
 _TESSERACT_CONFIGURED = False
@@ -84,10 +81,6 @@ def warm_multimodal_models() -> None:
     get_whisper_model()
 
 
-def _noop_progress(frac: float, msg: str) -> None:
-    return None
-
-
 def validate_file_size(path: str | Path, max_bytes: int = MAX_FILE_BYTES) -> None:
     """Raise ValueError if file exceeds the configured size limit."""
     p = Path(path)
@@ -127,18 +120,11 @@ def _ocr_image(image) -> str:
         ) from exc
 
 
-def load_image_file(
-    path: str | Path,
-    progress: ProgressCallback | None = None,
-) -> str:
+def load_image_file(path: str | Path) -> str:
     from PIL import Image
 
-    prog = progress or _noop_progress
-    prog(0.2, "Running OCR on image (Tesseract)…")
     with Image.open(path) as img:
-        text = _ocr_image(img.convert("RGB"))
-    prog(0.9, "OCR complete")
-    return text
+        return _ocr_image(img.convert("RGB"))
 
 
 def _extract_video_audio(path: Path, wav_path: Path) -> bool:
@@ -175,17 +161,14 @@ def _extract_video_audio(path: Path, wav_path: Path) -> bool:
 
 def load_video_file(
     path: str | Path,
-    progress: ProgressCallback | None = None,
     frame_interval_sec: float = 5.0,
 ) -> str:
     import cv2
     from PIL import Image
 
-    prog = progress or _noop_progress
     p = Path(path)
     sections: list[str] = []
 
-    prog(0.05, "Opening video for frame OCR…")
     if not _TESSERACT_CONFIGURED:
         configure_tesseract()
 
@@ -195,15 +178,12 @@ def load_video_file(
 
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) or 25.0
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    duration = frame_count / fps if fps > 0 else 0.0
     interval_frames = max(1, int(fps * frame_interval_sec))
     if frame_count:
         interval_frames = max(interval_frames, frame_count // MAX_VIDEO_OCR_SAMPLES)
 
     ocr_parts: list[str] = []
     idx = 0
-    sampled = 0
-    est_samples = max(1, frame_count // interval_frames if frame_count else 1)
 
     try:
         while True:
@@ -216,38 +196,25 @@ def load_video_file(
                 if block:
                     ts = idx / fps
                     ocr_parts.append(f"[frame @ {ts:.1f}s] {block}")
-                sampled += 1
-                frac = 0.05 + 0.45 * min(1.0, sampled / est_samples)
-                prog(frac, f"OCR frame {sampled}/{est_samples}…")
             idx += 1
     finally:
         cap.release()
     if ocr_parts:
         sections.append("### Video Frame OCR\n" + "\n".join(ocr_parts))
 
-    prog(0.55, "Extracting audio for Whisper…")
     with tempfile.TemporaryDirectory() as tmp:
         wav_path = Path(tmp) / "audio.wav"
         if _extract_video_audio(p, wav_path):
-            prog(0.65, "Transcribing audio with faster-whisper (CPU, base/int8)…")
             model = get_whisper_model()
             segments, _info = model.transcribe(str(wav_path))
             transcript = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
             if transcript:
                 sections.append("### Video Audio Transcript\n" + transcript)
-            prog(0.95, "Transcription complete")
-        else:
-            prog(0.9, "No audio track found — OCR only")
 
-    if not sections:
-        return ""
     return "\n\n".join(sections)
 
 
-def load_document(
-    path: str | Path,
-    progress: ProgressCallback | None = None,
-) -> str:
+def load_document(path: str | Path) -> str:
     p = Path(path)
     suffix = p.suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
@@ -260,9 +227,9 @@ def load_document(
     if suffix == ".pdf":
         return load_pdf_file(p)
     if suffix in IMAGE_EXTENSIONS:
-        return load_image_file(p, progress=progress)
+        return load_image_file(p)
     if suffix in VIDEO_EXTENSIONS:
-        return load_video_file(p, progress=progress)
+        return load_video_file(p)
     raise ValueError(f"Unsupported file type: {suffix}")
 
 
@@ -373,7 +340,6 @@ def _media_label(suffix: str) -> str:
 def ingest_document(
     path: str | Path,
     chunk_size: int | None = None,
-    progress: ProgressCallback | None = None,
     enforce_size_limit: bool = True,
     source_name: str | None = None,
 ) -> list[dict]:
@@ -382,20 +348,16 @@ def ingest_document(
     and return chunk records. ``source_name`` overrides the recorded file name
     (useful when the file on disk is a temporary copy).
     """
-    prog = progress or _noop_progress
     p = Path(path)
     source = source_name or p.name
     if enforce_size_limit:
         validate_file_size(p)
 
     suffix = p.suffix.lower()
-    prog(0.02, f"Loading {source}…")
-    raw = load_document(p, progress=prog)
+    raw = load_document(p)
 
-    prog(0.93, "Scanning for prompt injection…")
     _guard_media_text(raw, source, _media_label(suffix))
 
-    prog(0.96, "PII-boundary chunking + redaction…")
     chunks, pii_count, entities = _chunk_and_redact_counted(raw, chunk_size=chunk_size)
     if pii_count:
         audit_log(
@@ -405,7 +367,6 @@ def ingest_document(
             entities=entities,
             source=source,
         )
-    prog(1.0, f"Ready — {len(chunks)} chunk(s)")
     return [{"text": c, "source": source, "chunk_id": i} for i, c in enumerate(chunks)]
 
 
