@@ -86,10 +86,22 @@ def _empty_metrics() -> dict[str, int]:
     return {"total_pii_redacted": 0, "total_network_blocks": 0, "total_injection_blocks": 0}
 
 
+def _parse_record(line: str) -> dict[str, Any] | None:
+    """Decode one ledger line; ``None`` if it is not a JSON object."""
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def _apply_metrics(metrics: dict[str, int], ev: dict[str, Any]) -> None:
     et = ev.get("event_type", "")
     if et == "pii_redacted":
-        metrics["total_pii_redacted"] += int(ev.get("count", 0) or 0)
+        try:
+            metrics["total_pii_redacted"] += int(ev.get("count", 0) or 0)
+        except (TypeError, ValueError):
+            pass  # edited entry; verify_ledger reports it
     elif et == "network_blocked":
         metrics["total_network_blocks"] += 1
     elif et == "malicious_injection_blocked":
@@ -101,14 +113,10 @@ def _scan(log_path: Path) -> dict[str, Any]:
     size = 0
     if log_path.exists():
         size = log_path.stat().st_size
-        with log_path.open("r", encoding="utf-8") as fh:
+        with log_path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except json.JSONDecodeError:
+                ev = _parse_record(line.strip())
+                if ev is None:
                     continue
                 last = ev.get("current_hash") or last
                 count += 1
@@ -164,19 +172,18 @@ def _verify_uncached(log_path: Path) -> bool:
     if key is None:
         return False  # log exists but the key is gone: cannot vouch for it
     expected_prev, count = _GENESIS_HASH, 0
-    with log_path.open("r", encoding="utf-8") as fh:
+    with log_path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
+            record = _parse_record(line)
+            if record is None:
                 return False
             prev, stored = record.get("prev_hash"), record.get("current_hash")
             if not prev or not stored or prev != expected_prev:
                 return False
-            if not hmac.compare_digest(_mac(key, _canonical_payload(record)), str(stored)):
+            if not hmac.compare_digest(_mac(key, _canonical_payload(record)).encode(), str(stored).encode()):
                 return False
             expected_prev = stored
             count += 1
@@ -185,9 +192,11 @@ def _verify_uncached(log_path: Path) -> bool:
     if not head_path.exists():
         return count == 0
     try:
-        head = json.loads(head_path.read_text(encoding="utf-8"))
+        head = _parse_record(head_path.read_text(encoding="utf-8"))
+        if head is None:
+            return False
         want = _mac(key, f"{head.get('count')}:{head.get('last_hash')}")
-        if not hmac.compare_digest(want, str(head.get("mac", ""))):
+        if not hmac.compare_digest(want.encode(), str(head.get("mac", "")).encode()):
             return False
         return head.get("count") == count and head.get("last_hash") == expected_prev
     except (OSError, ValueError):

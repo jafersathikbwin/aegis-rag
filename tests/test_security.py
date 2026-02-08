@@ -157,3 +157,14 @@ def test_concurrent_audit_writes_keep_chain_valid(tmp_path: Path, monkeypatch: p
         t.join()
     assert len(log_path.read_text(encoding="utf-8").splitlines()) == 200
     assert verify_ledger(log_path) is True
+
+
+def test_malformed_log_lines_are_reported_not_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    log_path = tmp_path / ".aegis_audit.log"
+    monkeypatch.setattr(security_mod, "AUDIT_LOG_PATH", log_path)
+    audit_log("pii_redacted", "x", count=2)
+    with log_path.open("ab") as fh:
+        fh.write(b"[1, 2]\n\xff\xfe\n")
+
+    assert verify_ledger(log_path) is False
+    assert audit_metrics()["total_pii_redacted"] == 2
