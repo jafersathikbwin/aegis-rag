@@ -72,11 +72,10 @@ def _load_key(log_path: Path, *, create: bool) -> bytes | None:
     if key is None and create:
         key = secrets.token_bytes(32)
         kp.parent.mkdir(parents=True, exist_ok=True)
-        kp.write_text(key.hex(), encoding="utf-8")
-        try:
-            os.chmod(kp, 0o600)
-        except OSError:
-            pass
+        # Create with owner-only permissions instead of tightening them afterwards.
+        fd = os.open(kp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(key.hex())
     if key:
         _KEY_CACHE[log_path] = key
     return key
@@ -163,7 +162,10 @@ def audit_log(event_type: str, detail: str, **extra: Any) -> dict[str, Any]:
             "last_hash": st["last"],
             "mac": _mac(key, f"{st['count']}:{st['last']}"),
         }
-        _head_path(log_path).write_text(json.dumps(head), encoding="utf-8")
+        head_path = _head_path(log_path)
+        head_tmp = head_path.with_name(head_path.name + ".tmp")
+        head_tmp.write_text(json.dumps(head), encoding="utf-8")
+        os.replace(head_tmp, head_path)  # never leave a half-written head file
     return record
 
 
