@@ -72,3 +72,10 @@ def test_corrupt_index_is_ignored(tmp_path: Path):
     (tmp_path / "idx.npy").write_bytes(b"not a numpy file")
     vs = VectorStore(persist_path=base)
     assert vs.load() == 0 and vs.documents == []
+
+
+def test_empty_vector_file_is_ignored(tmp_path: Path):
+    base = tmp_path / "idx"
+    (tmp_path / "idx.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "idx.npy").write_bytes(b"")
+    assert VectorStore(persist_path=base).load() == 0

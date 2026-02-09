@@ -89,10 +89,11 @@ class VectorStore:
             with meta_path.open("r", encoding="utf-8") as fh:
                 docs = json.load(fh)
             vectors = np.load(vec_path, allow_pickle=False)
-        except (OSError, ValueError):
+        except (OSError, ValueError, EOFError):
             print("AegisRAG: saved index unreadable - starting empty", flush=True)
             return 0
-        if vectors.ndim != 2 or vectors.shape[0] != len(docs):
+        valid_docs = isinstance(docs, list) and all(isinstance(d, dict) and "text" in d for d in docs)
+        if not valid_docs or vectors.ndim != 2 or vectors.shape[0] != len(docs):
             print("AegisRAG: saved index is inconsistent - starting empty", flush=True)
             return 0
         with self._lock:
