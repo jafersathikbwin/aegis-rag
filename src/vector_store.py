@@ -38,6 +38,16 @@ def embed_texts(texts: list[str]) -> np.ndarray:
     return vectors
 
 
+class EmbeddingMismatchError(ValueError):
+    """The saved index was built with an embedding model of a different size."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The index was built with a different embedding model. "
+            "Clear the database and ingest your files again."
+        )
+
+
 class VectorStore:
     """
     Vector index + chunk metadata.
@@ -137,8 +147,13 @@ class VectorStore:
             return 0
         vectors = embed_texts([d["text"] for d in docs])  # heavy work outside the lock
         with self._lock:
-            if replace_sources:
-                self._remove_sources_locked({d.get("source") for d in docs})
+            replaced = {d.get("source") for d in docs} if replace_sources else set()
+            # Check before removing anything, so a rejected upload leaves the index intact.
+            keeps_chunks = any(d.get("source") not in replaced for d in self.documents)
+            if keeps_chunks and vectors.shape[1] != self.dim:
+                raise EmbeddingMismatchError()
+            if replaced:
+                self._remove_sources_locked(replaced)
             if self.vectors is None:
                 self.vectors = vectors
             else:
@@ -158,6 +173,8 @@ class VectorStore:
         with self._lock:
             if self.index is None or self.index.ntotal == 0:
                 return []
+            if q.shape[1] != self.dim:
+                raise EmbeddingMismatchError()
             k = min(k, self.index.ntotal)
             scores, indices = self.index.search(q, k)
             results: list[dict[str, Any]] = []

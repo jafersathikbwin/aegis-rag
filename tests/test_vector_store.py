@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from vector_store import VectorStore
+import numpy as np
+import pytest
+
+import vector_store
+from vector_store import EmbeddingMismatchError, VectorStore
 
 
 def _docs(source: str, *texts: str):
@@ -79,3 +83,15 @@ def test_empty_vector_file_is_ignored(tmp_path: Path):
     (tmp_path / "idx.json").write_text("[]", encoding="utf-8")
     (tmp_path / "idx.npy").write_bytes(b"")
     assert VectorStore(persist_path=base).load() == 0
+
+
+def test_changed_embedding_size_is_rejected(monkeypatch: pytest.MonkeyPatch, fake_embedder):
+    vs = VectorStore()
+    vs.add_documents(_docs("a.txt", "hello world"))
+    monkeypatch.setattr(vector_store, "embed_texts", lambda texts: np.ones((len(texts), 4), np.float32))
+
+    with pytest.raises(EmbeddingMismatchError):
+        vs.search("hello")
+    with pytest.raises(EmbeddingMismatchError):
+        vs.add_documents(_docs("b.txt", "other"))
+    assert [d["source"] for d in vs.documents] == ["a.txt"]

@@ -34,7 +34,7 @@ from ingestion import (
     warm_multimodal_models,
 )
 from security import NetworkGuard, audit_log, audit_metrics, verify_ledger
-from vector_store import get_embed_model, store
+from vector_store import EmbeddingMismatchError, get_embed_model, store
 
 logger = logging.getLogger("aegisrag")
 
@@ -166,8 +166,11 @@ def chat(body: ChatRequest):
             network_attempts_blocked=0,
         )
 
-    with NetworkGuard() as guard:
-        result = answer_question(message)
+    try:
+        with NetworkGuard() as guard:
+            result = answer_question(message)
+    except EmbeddingMismatchError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     audit_log(
         "chat_query",
         "Processed secure chat query",
