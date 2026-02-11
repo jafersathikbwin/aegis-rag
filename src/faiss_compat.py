@@ -1,5 +1,5 @@
 """
-Minimal FAISS-compatible IndexFlatIP + helpers for environments where
+Minimal FAISS-compatible IndexFlatIP and normalize_L2 for environments where
 faiss-cpu is not installed (it is an optional dependency).
 
 When real `faiss` is importable, this module re-exports it.
@@ -12,13 +12,8 @@ try:
 
     IndexFlatIP = _faiss.IndexFlatIP
     normalize_L2 = _faiss.normalize_L2
-    write_index = _faiss.write_index
-    read_index = _faiss.read_index
-    USING_NATIVE_FAISS = True
 except ImportError:
     import numpy as np
-
-    USING_NATIVE_FAISS = False
 
     def normalize_L2(x: np.ndarray) -> None:
         norms = np.linalg.norm(x, axis=1, keepdims=True)
@@ -59,20 +54,3 @@ except ImportError:
             indices = idx[row, order].astype(np.int64)
             scores = top_scores[row, order].astype(np.float32)
             return scores, indices
-
-    def write_index(index: IndexFlatIP, path: str) -> None:
-        import numpy as np
-
-        vectors = index._vectors if index._vectors is not None else np.zeros((0, index.d), dtype=np.float32)
-        with open(path, "wb") as fh:
-            np.savez(fh, d=np.array([index.d], dtype=np.int32), vectors=vectors)
-
-    def read_index(path: str) -> IndexFlatIP:
-        import numpy as np
-
-        data = np.load(path)
-        idx = IndexFlatIP(int(data["d"][0]))
-        vectors = data["vectors"]
-        if vectors.shape[0] > 0:
-            idx.add(vectors.astype(np.float32))
-        return idx

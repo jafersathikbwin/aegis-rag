@@ -226,23 +226,6 @@ def verify_ledger(path: Path | None = None) -> bool:
         return result
 
 
-def read_audit_events(limit: int | None = None) -> list[dict[str, Any]]:
-    """Read audit events from the log file (oldest first)."""
-    if not AUDIT_LOG_PATH.exists():
-        return []
-    events: list[dict[str, Any]] = []
-    with _LOCK, AUDIT_LOG_PATH.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return events[-limit:] if limit is not None else events
-
-
 def audit_metrics() -> dict[str, int]:
     """PII / network-block / injection-block totals (incrementally cached)."""
     with _LOCK:
