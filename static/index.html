@@ -21,10 +21,10 @@
         <section>
           <h2>Upload</h2>
           <form id="ingest-form">
-            <input id="file-input" type="file" accept=".txt,.pdf,.png,.jpg,.jpeg,.mp4,.avi" />
+            <input id="file-input" type="file" aria-label="File to ingest" accept=".txt,.pdf,.png,.jpg,.jpeg,.mp4,.avi" />
             <button id="ingest-btn" type="submit" class="btn primary">Ingest file</button>
           </form>
-          <p id="ingest-status" class="status"></p>
+          <p id="ingest-status" class="status" role="status"></p>
         </section>
 
         <section>
@@ -59,13 +59,13 @@
         </div>
       </header>
 
-      <div id="chat-log" class="chat-log">
+      <div id="chat-log" class="chat-log" aria-live="polite">
         <div class="empty">Upload a document from the sidebar, then start chatting.</div>
       </div>
 
       <div class="composer-wrap">
         <form id="chat-form" class="composer">
-          <textarea id="chat-input" rows="1" placeholder="Message AegisRAG…"></textarea>
+          <textarea id="chat-input" rows="1" maxlength="4000" aria-label="Your question" placeholder="Message AegisRAG…"></textarea>
           <button type="submit" id="send-btn" aria-label="Send">↑</button>
         </form>
         <p class="hint">Answers are extracted from your documents, on this device. Weak matches are flagged as low confidence.</p>
