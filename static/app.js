@@ -76,9 +76,27 @@
     catch { return `Request failed (${res.status})`; }
   }
 
+  async function getJson(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(await errorText(res));
+    return res.json();
+  }
+
+  // For delete and clear: report failures instead of assuming success.
+  async function sendAction(url, method) {
+    try {
+      const res = await fetch(url, { method });
+      if (res.ok) return true;
+      setStatus(await errorText(res), "err");
+    } catch {
+      setStatus("Could not reach the AegisRAG server.", "err");
+    }
+    return false;
+  }
+
   async function refreshMetrics() {
     try {
-      const m = await (await fetch("/metrics")).json();
+      const m = await getJson("/metrics");
       $("m-pii").textContent = m.total_pii_redacted;
       $("m-net").textContent = m.total_network_blocks;
       $("m-inj").textContent = m.total_injection_blocks;
@@ -92,7 +110,7 @@
 
   async function refreshDocs() {
     try {
-      const { documents } = await (await fetch("/documents")).json();
+      const { documents } = await getJson("/documents");
       docList.textContent = "";
       if (!documents.length) { docList.appendChild(el("li", "muted", "None yet")); return; }
       documents.forEach((d) => {
@@ -101,7 +119,7 @@
         del.title = "Remove from index";
         del.addEventListener("click", async () => {
           if (!confirm(`Remove "${d.source}" from the index?`)) return;
-          await fetch(`/documents/${encodeURIComponent(d.source)}`, { method: "DELETE" });
+          await sendAction(`/documents/${encodeURIComponent(d.source)}`, "DELETE");
           refreshDocs(); refreshMetrics();
         });
         li.append(el("span", "name", d.source), el("span", "count", `${d.chunks}`), del);
@@ -122,7 +140,7 @@
   chatForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const message = chatInput.value.trim();
-    if (!message) return;
+    if (!message || sendBtn.disabled) return; // Enter must not queue a second request
     chatInput.value = ""; chatInput.style.height = "auto";
     sendBtn.disabled = true;
     addUser(message); addLoading();
@@ -158,8 +176,7 @@
   $("refresh-metrics").addEventListener("click", () => { refreshMetrics(); refreshDocs(); });
   $("clear-db").addEventListener("click", async () => {
     if (!confirm("Delete every indexed document? This cannot be undone.")) return;
-    await fetch("/clear", { method: "POST" });
-    setStatus("Knowledge base cleared.", "ok");
+    if (await sendAction("/clear", "POST")) setStatus("Knowledge base cleared.", "ok");
     refreshMetrics(); refreshDocs();
   });
   $("menu-btn").addEventListener("click", () => $("sidebar").classList.toggle("open"));
