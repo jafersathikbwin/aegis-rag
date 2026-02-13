@@ -12,12 +12,12 @@ dist/
 
 # Secrets / local config
 .env
+.env.*
+!.env.example
 
 # Runtime data - never commit (may contain document-derived text and the audit key)
 data/
-.aegis_audit.log
-.aegis_audit.log.key
-.aegis_audit.log.head
+.aegis_audit.log*
 
 # Editors / OS
 .vscode/
