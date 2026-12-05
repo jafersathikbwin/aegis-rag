@@ -68,6 +68,8 @@ flowchart TD
   G -.-> T
 ```
 
+### Project Structure
+
 ```text
 run.py                      launcher (server and browser)
 src/api.py                  FastAPI app, middleware, endpoints
