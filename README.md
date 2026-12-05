@@ -33,16 +33,9 @@ It runs as a small FastAPI server on `127.0.0.1` and opens in your normal browse
 | **Local server hardening** | Host checks, same-origin enforcement for write requests and a strict Content-Security-Policy. |
 | **Supported files** | `.txt`, `.pdf` (text layer), `.png`, `.jpg`, `.jpeg` (OCR), `.mp4`, `.avi` (frame OCR and audio transcript). Upload limit: 50 MB. |
 
-<!--
-SCREENSHOTS: add your own images to docs/images/, then remove the comment markers
-around this block. Suggested images (capture them from the running app):
-
 ## Screenshots
 
-| Answer with sources | Upload, documents and security metrics |
-|---|---|
-| <img src="docs/images/answer-with-sources.png" alt="AegisRAG answering a question with source passages and scores"> | <img src="docs/images/sidebar-metrics.png" alt="AegisRAG sidebar showing uploaded documents and security counters"> |
--->
+<img src="docs/images/answer-with-sources.png" alt="AegisRAG answering a question with source passages and scores">
 
 ## Tech Stack
 
