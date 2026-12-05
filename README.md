@@ -58,7 +58,7 @@ around this block. Suggested images (capture them from the running app):
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph Ingest
     A[Upload] --> B[Load text] --> C[Injection scan] --> D[PII-aware chunking] --> E[Redaction] --> F[Embeddings] --> G[(Vector index)]
   end
